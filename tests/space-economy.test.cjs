@@ -52,7 +52,7 @@ test('zero grant, free matching and project consultation, immutable transitions,
 });
 
 test('operator checks identity, affiliation and responsible person before any completion confirmation', () => {
-  let s = reserve(create(E.seed(), 'club'));
+  let s = reserve(create(E.seed(), 'study', { partnerId: 'organization' }));
   rejects(s, 'CONFIRM_COMPLETION', { activityId: s.activeActivityId, actorId: 'me' }, 'PRECHECK_REQUIRED');
   rejects(s, 'VERIFY_ACTIVITY', { activityId: s.activeActivityId, actorId: 'operator' }, 'PRECHECK_REQUIRED');
   rejects(s, 'CHECK_BEFORE_ACTIVITY', { activityId: s.activeActivityId, actorId: 'organization' }, 'OPERATOR_REQUIRED');
@@ -65,8 +65,8 @@ test('operator checks identity, affiliation and responsible person before any co
   assert.deepEqual(precheck(s), s, '二度目の記録は変化なし');
 });
 
-test('talk and club award both roles once only after operator verification', () => {
-  for (const scenario of ['talk', 'club']) for (const meRole of ['provider', 'receiver']) {
+test('one-to-one activities award both roles once only after operator verification', () => {
+  for (const scenario of ['talk', 'shopping']) for (const meRole of ['provider', 'receiver']) {
     let s = precheck(reserve(create(E.seed(), scenario, { meRole })));
     rejects(s, 'AWARD_ACTIVITY', { activityId: s.activeActivityId }, 'COMPLETION_NOT_VERIFIED');
     s = confirmAll(s);
@@ -76,12 +76,9 @@ test('talk and club award both roles once only after operator verification', () 
     s = finish(s);
     for (const reward of current(s).rewards) assert.equal(s.actors[reward.actorId].balance, 10);
     assert.equal(s.actors.operator.balance, 0, '運営はポイントを受け取らない');
-    if (scenario === 'talk') assert.equal(s.actors.me.experiences[0].role, meRole);
-    if (scenario === 'club') {
-      assert.deepEqual(current(s).receiverIds, ['organization']);
-      assert.deepEqual(current(s).providerIds, [meRole === 'provider' ? 'me' : 'partner']);
-      assert.equal(s.actors.me.balance, meRole === 'provider' ? 10 : 0);
-    }
+    assert.equal(s.actors.me.experiences[0].role, meRole);
+    assert.equal(s.actors.me.experiences[0].scenario, scenario);
+    assert.equal(s.actors.me.balance, 10, '頼む側も支える側も発行される');
     assert.deepEqual(act(s, 'AWARD_ACTIVITY', { activityId: s.activeActivityId }), s);
     assert.equal(E.getEconomy(s).issued, 20); assert.equal(E.getEconomy(s).reserved, 0);
   }
@@ -89,28 +86,34 @@ test('talk and club award both roles once only after operator verification', () 
 
 test('operator never participates in activities or point use', () => {
   rejects(E.seed(), 'CREATE_ACTIVITY', { scenario: 'talk', partnerId: 'operator' }, 'OPERATOR_NOT_PARTICIPANT');
-  rejects(E.seed(), 'CREATE_ACTIVITY', { scenario: 'cleanup', organizationId: 'operator' }, 'OPERATOR_NOT_PARTICIPANT');
+  rejects(E.seed(), 'CREATE_ACTIVITY', { scenario: 'shopping', meRole: 'receiver', partnerId: 'operator' }, 'OPERATOR_NOT_PARTICIPANT');
   rejects(E.seed(), 'REDEEM', { actorId: 'operator', productId: 'space-room' }, 'OPERATOR_NOT_PARTICIPANT');
 });
 
-test('cleanup includes five registered participants and one organizer award', () => {
-  let s = precheck(reserve(create(E.seed(), 'cleanup')));
-  assert.equal(current(s).rewardTotal, 60);
-  s = act(s, 'VERIFY_ACTIVITY', { activityId: s.activeActivityId, actorId: 'operator' });
-  for (const actorId of current(s).requiredConfirmers.slice(0, -1)) s = act(s, 'CONFIRM_COMPLETION', { activityId: s.activeActivityId, actorId });
-  rejects(s, 'AWARD_ACTIVITY', { activityId: s.activeActivityId }, 'COMPLETION_NOT_VERIFIED');
-  s = finish(s);
-  for (const id of ['me', 'participant2', 'participant3', 'participant4', 'participant5', 'organization']) assert.equal(s.actors[id].balance, 10);
-  assert.equal(s.actors.partner.balance, 0);
-  assert.equal(E.getReviewTasks(s, s.activeActivityId).length, 10);
-  assert.equal(E.getReviewTasks(s, s.activeActivityId, 'organization').length, 5);
-  assert.equal(E.getEconomy(s).issued, 60);
+test('every kind of support is a one-to-one activity; group and organization-only kinds no longer exist', () => {
+  assert.deepEqual(Object.keys(E.SCENARIOS), ['shopping', 'ride', 'chores', 'talk', 'lending', 'elder', 'parent', 'young', 'hospital', 'study', 'patrol', 'other']);
+  assert.equal(E.SCENARIOS.shopping, '買い物'); assert.equal(E.SCENARIOS.other, 'そのほかの支え合い');
+  let s = E.seed();
+  for (const scenario of Object.keys(E.SCENARIOS)) {
+    s = completed(s, scenario);
+    assert.deepEqual(current(s).providerIds, ['me']); assert.deepEqual(current(s).receiverIds, ['partner']);
+    assert.equal(current(s).rewardTotal, 20);
+  }
+  assert.equal(s.actors.me.balance, 120); assert.equal(s.actors.partner.balance, 120);
+  assert.equal(E.getEconomy(s).issued, 240);
+  for (const scenario of ['club', 'cleanup', 'unknown', '', undefined]) rejects(E.seed(), 'CREATE_ACTIVITY', { scenario }, 'INVALID_SCENARIO');
+  const ignored = create(E.seed(), 'patrol', { participantIds: ['me', 'participant2', 'participant3'], organizationId: 'organization' });
+  assert.deepEqual(current(ignored).providerIds, ['me'], '大人数の指定は使わない');
+  assert.deepEqual(current(ignored).receiverIds, ['partner']);
+  assert.equal(E.DEFAULT_CONFIG.groupMax, undefined);
+  const corrupt = structuredClone(completed()); corrupt.activities[0].scenario = 'cleanup';
+  assert.throws(() => E.assertState(corrupt), e => e.code === 'INVALID_STATE');
 });
 
 test('budget reservation is atomic, held across activities, and cancellation releases once', () => {
   let s = reserve(create(E.seed({ config: { issueBudget: 30 } })));
   const first = s.activeActivityId;
-  s = create(s, 'club');
+  s = create(s, 'shopping');
   rejects(s, 'RESERVE_ACTIVITY', { activityId: s.activeActivityId }, 'ISSUE_BUDGET_EXHAUSTED');
   assert.equal(current(s).reservedPoints, 0);
   s = act(s, 'CANCEL_ACTIVITY', { activityId: first });
@@ -131,14 +134,13 @@ test('declining before agreement leaves no reservation, record or penalty', () =
   assert.equal(s.transactions.length, 0);
 });
 
-test('self matching, duplicate occurrences, duplicate participants, and excess groups are refused', () => {
+test('self matching, duplicate occurrences, and unknown participants are refused', () => {
   const s = E.seed();
   rejects(s, 'CREATE_ACTIVITY', { scenario: 'talk', partnerId: 'me' }, 'SELF_ACTIVITY');
-  rejects(s, 'CREATE_ACTIVITY', { scenario: 'cleanup', participantIds: ['me', 'me'] }, 'DUPLICATE_PARTICIPANT');
-  rejects(s, 'CREATE_ACTIVITY', { scenario: 'cleanup', participantIds: ['me', 'partner', 'participant2', 'participant3', 'participant4', 'participant5'] }, 'GROUP_LIMIT');
-  rejects(s, 'CREATE_ACTIVITY', { scenario: 'cleanup', participantIds: ['organization'] }, 'SELF_ACTIVITY');
+  rejects(s, 'CREATE_ACTIVITY', { scenario: 'shopping', meRole: 'receiver', partnerId: 'me' }, 'SELF_ACTIVITY');
+  rejects(s, 'CREATE_ACTIVITY', { scenario: 'ride', partnerId: 'nobody' }, 'UNKNOWN_ACTOR');
   const next = create(s, 'talk', { occurrenceId: 'one-session' });
-  rejects(next, 'CREATE_ACTIVITY', { scenario: 'club', occurrenceId: 'one-session' }, 'DUPLICATE_OCCURRENCE');
+  rejects(next, 'CREATE_ACTIVITY', { scenario: 'shopping', occurrenceId: 'one-session' }, 'DUPLICATE_OCCURRENCE');
   const cancelled = act(next, 'CANCEL_ACTIVITY', { activityId: next.activeActivityId });
   assert.equal(create(cancelled, 'talk', { occurrenceId: 'one-session' }).activities.length, 2);
   rejects(precheck(reserve(next)), 'CONFIRM_COMPLETION', { activityId: next.activeActivityId, actorId: 'participant2' }, 'NOT_PARTICIPANT');
@@ -195,7 +197,7 @@ test('consult answers and safety concerns reach the operator immediately and sta
   s = act(s, 'SUBMIT_REVIEW', { activityId: id, fromActorId: 'me', toActorId: 'partner', answers: { keptPromise: 'consult' } });
   assert.equal(s.reports.length, 1); assert.equal(s.reports[0].kind, 'consult'); assert.equal(s.reports[0].status, 'open');
   assert.equal(E.getReviews(s, id, 'partner').length, 0, '相手には締切まで見せない');
-  let r = precheck(reserve(create(E.seed(), 'club')));
+  let r = precheck(reserve(create(E.seed(), 'study', { partnerId: 'organization' })));
   r = act(r, 'REPORT_CONCERN', { activityId: r.activeActivityId, fromActorId: 'organization', text: ' 安全面で気になることがある ' });
   assert.equal(r.reports[0].kind, 'safety'); assert.equal(r.reports[0].text, '安全面で気になることがある');
   assert.equal(current(r).status, 'reserved', '相談しても活動や発行枠は止めない');
@@ -216,47 +218,41 @@ test('reports reach operator immediately, remain private, and unanswered reviews
   rejects(s, 'SUBMIT_REVIEW', { activityId: id, fromActorId: 'partner', toActorId: 'me' }, 'REVIEW_EXPIRED');
 });
 
-test('group review publication is per reciprocal pair, not another participant submission', () => {
-  let s = completed(E.seed(), 'cleanup'); const id = s.activeActivityId;
-  s = act(s, 'SUBMIT_REVIEW', { activityId: id, fromActorId: 'me', toActorId: 'organization' });
-  s = act(s, 'SUBMIT_REVIEW', { activityId: id, fromActorId: 'organization', toActorId: 'participant2' });
-  assert.equal(E.getReviewTasks(s, id, 'me')[0].status, 'pending');
-  s = act(s, 'SUBMIT_REVIEW', { activityId: id, fromActorId: 'organization', toActorId: 'me' });
-  assert.equal(E.getReviewTasks(s, id, 'me')[0].status, 'published');
-});
-
 test('repeat pairing retains experience but does not alone unlock roles; points cannot unlock roles', () => {
   let s = reviewPair(completed(), 'me', 'partner');
   s = reviewPair(completed(s), 'me', 'partner');
   assert.equal(s.actors.me.experiences.length, 2);
   s = orient(orient(s), 'childSafety');
   assert.equal(opportunity(s, 'activity-profile').available, true);
-  assert.equal(opportunity(s, 'role-talk').available, false, '同じ相手からの評価だけでは役割は広がらない');
+  assert.equal(opportunity(s, 'role-continue').available, false, '同じ相手からの評価だけでは役割は広がらない');
   assert.equal(opportunity(s, 'project-role').available, false);
   assert.equal(E.getTrustSummary(s).trustedCounterparties, 1);
-  s = reviewPair(completed(s, 'club'), 'me', 'organization');
-  for (const id of ['basic-match', 'project-consult', 'activity-profile', 'role-talk', 'role-club', 'project-role']) assert.equal(opportunity(s, id).available, true, id);
-  assert.equal(opportunity(s, 'role-cleanup').available, false, '経験のない分野の役割は紹介しない');
+  s = reviewPair(completed(s, 'study', { partnerId: 'participant2' }), 'me', 'participant2');
+  for (const id of ['basic-match', 'project-consult', 'activity-profile', 'role-continue', 'role-children', 'project-role']) assert.equal(opportunity(s, id).available, true, id);
   assert.equal(opportunity(s, 'future-training').available, false);
   s = act(s, 'REDEEM', { productId: 'space-workshop' });
   assert.equal(s.actors.me.balance, 0);
-  assert.equal(opportunity(s, 'role-club').available, true, '残高を使っても機会は減らない');
+  assert.equal(opportunity(s, 'role-children').available, true, '残高を使っても機会は減らない');
   let inexperienced = orient(E.seed());
-  assert.equal(opportunity(inexperienced, 'role-talk').available, false);
+  assert.equal(opportunity(inexperienced, 'role-continue').available, false);
 });
 
-test('role introductions need same-kind provider experience and the role-specific check', () => {
+test('role introductions need provider experience of that kind and the role-specific check', () => {
   let s = reviewPair(completed(), 'me', 'partner');
-  s = reviewPair(completed(s, 'talk', { partnerId: 'participant2' }), 'me', 'participant2');
+  s = reviewPair(completed(s, 'shopping', { partnerId: 'participant2' }), 'me', 'participant2');
   s = orient(s);
-  assert.equal(opportunity(s, 'role-talk').available, true);
-  assert.equal(opportunity(s, 'role-club').available, false);
-  assert.equal(opportunity(s, 'role-cleanup').available, false);
+  assert.equal(opportunity(s, 'role-continue').available, true);
+  assert.equal(opportunity(s, 'role-children').available, false, '子どもと関わる活動の経験と確認が要る');
+  s = orient(s, 'childSafety');
+  assert.equal(opportunity(s, 'role-children').available, false, '確認だけでは、経験のない分野の担当は紹介しない');
+  s = reviewPair(completed(s, 'chores', { partnerId: 'participant3' }), 'me', 'participant3');
+  assert.equal(opportunity(s, 'role-children').available, true);
   let host = reviewPair(completed(E.seed(), 'talk', { meRole: 'receiver' }), 'partner', 'me');
-  host = reviewPair(completed(host, 'talk', { meRole: 'receiver', partnerId: 'participant2' }), 'participant2', 'me');
-  host = orient(host);
+  host = reviewPair(completed(host, 'study', { meRole: 'receiver', partnerId: 'participant2' }), 'participant2', 'me');
+  host = orient(orient(host), 'childSafety');
   assert.equal(opportunity(host, 'project-role').available, true, '頼む側の経験も実績に数える');
-  assert.equal(opportunity(host, 'role-talk').available, false, '支える役割には、支える側の経験が要る');
+  assert.equal(opportunity(host, 'role-continue').available, false, '支える役割には、支える側の経験が要る');
+  assert.equal(opportunity(host, 'role-children').available, false);
 });
 
 test('activity-count diversity without published positive incoming evidence cannot unlock responsibilities', () => {
@@ -280,10 +276,10 @@ test('activity-count diversity without published positive incoming evidence cann
 
 test('records are split into common trust, activity experience, and current checks', () => {
   let s = reviewPair(completed(), 'me', 'partner', { keptPromise: 'yes', toldChanges: 'yes', respectedWishes: 'unknown', workAgain: 'yes' });
-  s = completed(s, 'club', { meRole: 'receiver' });
+  s = completed(s, 'shopping', { meRole: 'receiver', partnerId: 'organization' });
   const r = E.getRecords(s, 'me');
   assert.deepEqual(r.trust, { publishedReviews: 1, keptPromise: 1, toldChanges: 1, respectedWishes: 0, trustedCounterparties: 0 });
-  assert.deepEqual(r.experiences, { talk: { provider: 1, receiver: 0 } }, '団体として主催した部活は、個人の経験に入れない');
+  assert.deepEqual(r.experiences, { talk: { provider: 1, receiver: 0 }, shopping: { provider: 0, receiver: 1 } }, '頼んだ活動も、種類ごとの経験に残る');
   assert.deepEqual(r.checks, { identity: true, orientation: false, childSafety: false });
 });
 
@@ -301,28 +297,27 @@ test('review deadline is fixed to completion, including late submission and exac
   assert.equal(s.actors.me.balance, 10);
 });
 
-test('published cleanup reviews cannot be read by unrelated participants', () => {
-  let s = completed(E.seed(), 'cleanup'); const id = s.activeActivityId;
-  s = reviewPair(s, 'participant2', 'organization');
-  assert.equal(E.getReviews(s, id, 'me').length, 0);
-  assert.equal(E.getReviews(s, id, 'participant3').length, 0);
-  assert.equal(E.getReviews(s, id, 'participant2').length, 2);
-  assert.equal(E.getReviews(s, id, 'organization').length, 2);
+test('published reviews cannot be read by unrelated people', () => {
+  let s = completed(E.seed(), 'ride'); const id = s.activeActivityId;
+  s = reviewPair(s, 'me', 'partner');
+  assert.equal(E.getReviews(s, id, 'participant2').length, 0);
+  assert.equal(E.getReviews(s, id, 'organization').length, 0);
+  assert.equal(E.getReviews(s, id, 'me').length, 2);
+  assert.equal(E.getReviews(s, id, 'partner').length, 2);
 });
 
-test('host cleanup represents organization without issuing helper points to me', () => {
-  const s = completed(E.seed(), 'cleanup', { meRole: 'receiver' });
-  assert.deepEqual(current(s).providerIds, ['partner', 'participant2', 'participant3', 'participant4', 'participant5']);
-  assert.equal(s.actors.me.balance, 0); assert.equal(s.actors.me.experiences.length, 0);
-  assert.equal(s.actors.organization.balance, 10); assert.equal(s.actors.partner.balance, 10);
-  rejects(E.seed(), 'CREATE_ACTIVITY', { scenario: 'cleanup', meRole: 'receiver', participantIds: ['me', 'partner'] }, 'ROLE_CONFLICT');
+test('an organization can be the requesting side of a one-to-one activity', () => {
+  const s = completed(E.seed(), 'chores', { partnerId: 'organization' });
+  assert.deepEqual(current(s).providerIds, ['me']); assert.deepEqual(current(s).receiverIds, ['organization']);
+  assert.equal(s.actors.me.balance, 10); assert.equal(s.actors.organization.balance, 10);
+  assert.equal(s.actors.organization.experiences[0].role, 'receiver');
 });
 
 test('catalog separates external benefits and Space benefits; organization may use Space benefits only', () => {
   const s0 = E.seed();
   assert.deepEqual([...new Set(s0.catalog.map(p => p.kind))].sort(), ['space', 'tangible']);
   assert(s0.catalog.length >= 6);
-  let s = completed(completed(E.seed(), 'cleanup'), 'cleanup');
+  let s = completed(completed(E.seed(), 'chores', { partnerId: 'organization' }), 'chores', { partnerId: 'organization' });
   rejects(s, 'REDEEM', { actorId: 'organization', productId: 'local-drink' }, 'ORGANIZATION_TANGIBLE_FORBIDDEN');
   s = act(s, 'REDEEM', { actorId: 'organization', productId: 'space-room' });
   assert.equal(s.actors.organization.balance, 10);
@@ -370,7 +365,8 @@ test('operator refunds with a record when a benefit could not be provided', () =
 });
 
 test('stock and ledger conservation hold across different actors and repeated cancellation', () => {
-  let s = completed(completed(E.seed(), 'cleanup'), 'cleanup');
+  let s = E.seed();
+  for (const partnerId of ['participant2', 'participant2', 'participant3', 'participant3']) s = completed(s, 'talk', { partnerId });
   s = act(s, 'REDEEM', { actorId: 'me', productId: 'local-drink' });
   s = act(s, 'REDEEM', { actorId: 'participant2', productId: 'local-drink' });
   rejects(s, 'REDEEM', { actorId: 'participant3', productId: 'local-drink' }, 'OUT_OF_STOCK');
@@ -378,7 +374,7 @@ test('stock and ledger conservation hold across different actors and repeated ca
   s = act(s, 'REDEEM', { actorId: 'participant3', productId: 'local-drink' });
   const e = E.getEconomy(s);
   assert.equal(e.totalBalances + e.pool, e.issued - e.burned);
-  assert.equal(e.remaining, 180, 'redemption does not replenish issuance budget');
+  assert.equal(e.remaining, 220, 'redemption does not replenish issuance budget');
   assert(E.assertState(JSON.parse(JSON.stringify(s))));
 });
 
@@ -419,19 +415,18 @@ test('state restoration validates trust evidence against real completed activiti
   assert(E.assertState(JSON.parse(JSON.stringify(original))));
 });
 
-test('demo people and organizations join as named participants; clubs and cleanups need an organization', () => {
-  const people = [['tomoko', 'ともこ', 'person'], ['jhs', '○○中学校 陸上部', 'organization'], ['town', '○○町 自治会', 'organization']];
+test('demo people and organizations join as named participants of one-to-one activities', () => {
+  const people = [['tomoko', 'ともこ', 'person'], ['kodomo', '○○こども食堂', 'organization']];
   let s = E.seed({ actors: people });
   assert.equal(s.actors.tomoko.balance, 0);
-  assert.equal(s.actors.jhs.type, 'organization');
-  s = completed(s, 'club', { organizationId: 'jhs' });
-  assert.deepEqual(current(s).receiverIds, ['jhs']);
-  assert.equal(s.actors.jhs.balance, 10); assert.equal(s.actors.me.balance, 10);
+  assert.equal(s.actors.kodomo.type, 'organization');
+  s = completed(s, 'chores', { partnerId: 'kodomo' });
+  assert.deepEqual(current(s).receiverIds, ['kodomo']);
+  assert.equal(s.actors.kodomo.balance, 10); assert.equal(s.actors.me.balance, 10);
   s = completed(s, 'talk', { meRole: 'receiver', partnerId: 'tomoko' });
   assert.deepEqual(current(s).providerIds, ['tomoko']);
   assert.equal(s.actors.tomoko.balance, 10); assert.equal(s.actors.me.balance, 20, '頼む側も残高は減らず、発行される');
-  rejects(E.seed({ actors: people }), 'CREATE_ACTIVITY', { scenario: 'club', organizationId: 'tomoko' }, 'INVALID_ORGANIZATION');
-  rejects(E.seed({ actors: people }), 'CREATE_ACTIVITY', { scenario: 'cleanup', organizationId: 'tomoko' }, 'INVALID_ORGANIZATION');
+  rejects(E.seed({ actors: people }), 'CREATE_ACTIVITY', { scenario: 'club', partnerId: 'kodomo' }, 'INVALID_SCENARIO');
   for (const bad of [[['me', '重複', 'person']], [['operator2', '運営', 'operator']], [['Bad Id', '名前', 'person']], [['x', '', 'person']]])
     assert.throws(() => E.seed({ actors: bad }), e => e.code === 'INVALID_ACTOR');
   assert(E.assertState(JSON.parse(JSON.stringify(s))));
@@ -494,17 +489,17 @@ test('pool shortages retire only available points and never debit users or catch
   assert.equal(E.getEconomy(s).pool, 10); assert.equal(E.getEconomy(s).burned, 10, 'later usage does not collect earlier shortages');
 });
 
-test('group completion retires six points once while keeping pending refunds reserved', () => {
-  let s = completed(E.seed(), 'cleanup');
+test('completion retires once from available pool while keeping another person\'s pending refund reserved', () => {
+  let s = completed(E.seed(), 'shopping');
   s = act(s, 'REDEEM', { actorId: 'me', productId: 'space-room' });
   s = act(s, 'FINALIZE_REDEMPTION', { redemptionId: s.redemptions[0].id, actorId: 'operator' });
-  s = act(s, 'REDEEM', { actorId: 'participant2', productId: 'space-room' });
-  s = completed(s, 'cleanup');
-  assert.equal(E.getEconomy(s).burned, 6); assert.equal(E.getEconomy(s).pool, 14);
-  assert.equal(E.getEconomy(s).poolHeld, 10); assert.equal(E.getEconomy(s).poolAvailable, 4);
+  s = act(s, 'REDEEM', { actorId: 'partner', productId: 'space-room' });
+  s = completed(s, 'shopping');
+  assert.equal(E.getEconomy(s).burned, 2); assert.equal(E.getEconomy(s).pool, 18);
+  assert.equal(E.getEconomy(s).poolHeld, 10); assert.equal(E.getEconomy(s).poolAvailable, 8);
   assert.deepEqual(act(s, 'AWARD_ACTIVITY', { activityId: s.activeActivityId }), s);
-  s = act(s, 'CANCEL_REDEMPTION', { redemptionId: s.redemptions[1].id, actorId: 'participant2' });
-  assert.equal(s.actors.participant2.balance, 20); assert.equal(E.getEconomy(s).pool, 4);
+  s = act(s, 'CANCEL_REDEMPTION', { redemptionId: s.redemptions[1].id, actorId: 'partner' });
+  assert.equal(s.actors.partner.balance, 20); assert.equal(E.getEconomy(s).pool, 8);
   assert.equal(E.getEconomy(s).totalBalances + E.getEconomy(s).pool, E.getEconomy(s).outstanding);
 });
 

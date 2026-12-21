@@ -167,8 +167,8 @@ export async function run(browser) {
   // ゲストは端末内の架空データだけなので、匿名の体験を維持する。
   await G.evaluate(() => {
     openPostWith('need');document.getElementById('post-title').value='ゲストの匿名投稿';
-    // デモの「頼みたい」は3種類のカテゴリから1つ選ぶ
-    selectCatMulti(document.querySelector('#post-category-field [data-scenario="talk"]'));
+    // デモのカテゴリは実アカウントと同じ（任意・いくつでも）。ここでは「話し相手」を選ぶ
+    selectCatMulti([...document.querySelectorAll('#post-category-field .cat-opt')].find(e => e.textContent.trim() === '話し相手'));
     document.getElementById('post-anon').checked=true;submitPost();
   });
   await sleep(1000);
