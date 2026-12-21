@@ -5,12 +5,22 @@
   else root.YouiSpaceEconomy = factory();
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
-  var VERSION = 2;
+  var VERSION = 3;
   var DAY = 86400000;
   var DEFAULT_CONFIG = {
     issueBudget: 300, providerPoints: 10, receiverPoints: 10,
-    poolBurnPercent: 10, groupMax: 5, reviewDelayDays: 7, minVerifiedActivities: 2, minTrustedCounterparties: 2
+    poolBurnPercent: 10, reviewDelayDays: 7, minVerifiedActivities: 2, minTrustedCounterparties: 2
   };
+  // 活動の種類は、実アカウントの投稿カテゴリと同じ（＋どれにも当てはまらない「そのほか」）。
+  // どれも、支える人1人と頼む人1人の活動で、確かめることと発行の量は共通
+  var SCENARIOS = {
+    shopping: '買い物', ride: '移動・送迎', chores: '家事・育児', talk: '話し相手', lending: '貸し借り',
+    elder: '老老介護', parent: 'ひとり親', young: 'ヤングケアラー', hospital: '通院付き添い', study: '学習サポート',
+    patrol: '防災・見回り', other: 'そのほかの支え合い'
+  };
+  // 子どもと関わることが多い種類。担当の紹介には、子どもとの関わり方の確認が要る
+  var CHILD_SCENARIOS = ['chores', 'parent', 'young', 'study'];
+  function isScenario(key) { return typeof key === 'string' && Object.prototype.hasOwnProperty.call(SCENARIOS, key); }
   var ACTOR_IDS = ['me', 'partner', 'organization', 'participant2', 'participant3', 'participant4', 'participant5', 'operator'];
   var CHECK_KEYS = ['identity', 'orientation', 'childSafety'];
   var HOLD_REASONS = ['partial', 'disputed', 'unconfirmed'];
@@ -59,9 +69,9 @@
     Object.keys(DEFAULT_CONFIG).forEach(function (key) {
       check(integer(config[key]), 'INVALID_CONFIG', '設定値は0以上の整数にしてください。');
     });
-    check(config.poolBurnPercent <= 100 && config.groupMax >= 1 && config.groupMax <= 5 && config.reviewDelayDays > 0
+    check(config.poolBurnPercent <= 100 && config.reviewDelayDays > 0
       && config.minVerifiedActivities > 0 && config.minTrustedCounterparties > 0,
-      'INVALID_CONFIG', '実証の参加人数は1〜5人、評価待機日数と実績条件は1以上です。');
+      'INVALID_CONFIG', '償却率は100%以下、評価待機日数と実績条件は1以上です。');
     var actors = {};
     [['me', 'あなた', 'person'], ['partner', '協力する相手', 'person'],
       ['organization', '活動の主催者', 'organization'], ['participant2', '参加者B', 'person'],
@@ -188,12 +198,12 @@
     var diverse = summary.verifiedActivities >= state.config.minVerifiedActivities
       && summary.trustedCounterparties >= state.config.minTrustedCounterparties;
     var oriented = a.checks.orientation;
-    // 経験のない分野の役割は紹介しない：同じ種類の活動を支える側で経験していることが条件
-    var did = function (scenario) { return experiences.some(function (e) { return e.scenario === scenario && e.role === 'provider'; }); };
+    // 経験のない分野の役割は紹介しない：その種類の活動を支える側で経験していることが条件
+    var did = function (scenarios) { return experiences.some(function (e) { return scenarios.includes(e.scenario) && e.role === 'provider'; }); };
     var evidence = ['確認済みの活動' + state.config.minVerifiedActivities + '回',
       '異なる' + state.config.minTrustedCounterparties + '人の相手からの公開済みの確認', '活動説明の確認'];
-    function role(id, title, scenario, extraOk, extraRequirements) {
-      var ok = diverse && oriented && did(scenario) && extraOk;
+    function role(id, title, scenarios, extraOk, extraRequirements) {
+      var ok = diverse && oriented && did(scenarios) && extraOk;
       return { id: id, group: 'role', title: title, available: ok,
         reason: ok ? '関心・経験・時間に合う担当として、運営から紹介できます。実際の担当は受入側と確認して決めます。'
           : '同じ種類の活動の経験、異なる相手からの確認、活動説明の確認がそろうと紹介できます。',
@@ -205,11 +215,11 @@
         reason: '初参加でも、運営や受入先に企画を相談できます。', requirements: [] },
       { id: 'activity-profile', group: 'profile', title: '確認済みの活動プロフィール', available: experiences.length > 0,
         reason: experiences.length > 0 ? '実際に担当した活動や役割を、自分で選んで示せます。' : '実施を確認した活動があると作れます。', requirements: ['確認済みの活動1回'] },
-      role('role-talk', '話し相手の継続担当', 'talk', true, ['話し相手の経験']),
-      role('role-club', '部活補助の継続担当', 'club', a.checks.childSafety, ['部活補助の経験', '子どもとの関わり方の確認']),
-      role('role-cleanup', '清掃活動の受付・道具係', 'cleanup', true, ['清掃活動の経験']),
+      role('role-continue', '同じ種類の活動の継続担当', Object.keys(SCENARIOS), true, ['支える側での活動の経験']),
+      role('role-children', '子どもと関わる活動の担当', CHILD_SCENARIOS, a.checks.childSafety,
+        ['子どもと関わる活動（' + CHILD_SCENARIOS.map(function (k) { return SCENARIOS[k]; }).join('・') + '）を支えた経験', '子どもとの関わり方の確認']),
       { id: 'project-role', group: 'project', title: '小さな企画を一緒に進める', available: diverse && oriented,
-        reason: diverse && oriented ? '会話会・部活の準備改善・小さな清掃企画などを、運営や受入先と一緒に検討できます。採用は受入側が確認します。'
+        reason: diverse && oriented ? '会話会・買い物や送迎の助け合い・見回りなどの小さな企画を、運営や受入先と一緒に検討できます。採用は受入側が確認します。'
           : '確認済みの活動と、異なる相手からの確認、活動説明の確認がそろうと案内できます。',
         requirements: evidence.slice() },
       { id: 'future-training', group: 'future', title: '研修の機会・運営への参画', available: false,
@@ -226,30 +236,19 @@
     }
     switch (action.type) {
     case 'CREATE_ACTIVITY': {
-      check(['talk', 'club', 'cleanup'].includes(action.scenario), 'INVALID_SCENARIO', '活動の種類を選んでください。');
+      check(isScenario(action.scenario), 'INVALID_SCENARIO', '活動の種類を選んでください。');
       var meRole = action.meRole || 'provider';
       check(meRole === 'provider' || meRole === 'receiver', 'INVALID_ROLE', '支援する側・受ける側を選んでください。');
-      var providers, receivers;
-      if (action.scenario === 'cleanup') {
-        providers = action.participantIds || [meRole === 'provider' ? 'me' : 'partner', 'participant2', 'participant3', 'participant4', 'participant5'].slice(0, state.config.groupMax);
-        receivers = [action.organizationId || 'organization'];
-        check(Array.isArray(providers) && providers.length >= 1 && providers.length <= state.config.groupMax, 'GROUP_LIMIT', '参加者数が実証の上限を超えています。');
-        check(meRole !== 'receiver' || !providers.includes('me'), 'ROLE_CONFLICT', '主催団体を操作する体験では、あなたを支援者に含めません。');
-      } else if (action.scenario === 'club') {
-        providers = [meRole === 'provider' ? 'me' : (action.partnerId || 'partner')];
-        receivers = [action.organizationId || 'organization'];
-      } else {
-        var partnerId = action.partnerId || 'partner';
-        providers = [meRole === 'provider' ? 'me' : partnerId];
-        receivers = [meRole === 'receiver' ? 'me' : partnerId];
-      }
+      // 相手は個人でも団体でもよい（団体が頼む側になることもある）
+      var partnerId = action.partnerId || 'partner';
+      var providers = [meRole === 'provider' ? 'me' : partnerId];
+      var receivers = [meRole === 'receiver' ? 'me' : partnerId];
       check(unique(providers).length === providers.length && unique(receivers).length === receivers.length,
         'DUPLICATE_PARTICIPANT', '同じ参加者を重複登録できません。');
       providers.concat(receivers).forEach(function (id) {
         check(actor(state, id).type !== 'operator', 'OPERATOR_NOT_PARTICIPANT', '運営は活動の参加者になりません。');
       });
       check(!providers.some(function (id) { return receivers.includes(id); }), 'SELF_ACTIVITY', '同じ人が同じ活動の支援者と受援者になることはできません。');
-      if (action.scenario !== 'talk') check(actor(state, receivers[0]).type === 'organization', 'INVALID_ORGANIZATION', '部活補助・清掃活動には、登録済みの学校・主催団体が必要です。');
       var occurrenceId = action.occurrenceId || 'demo-occurrence-' + (state.sequence + 1);
       check(typeof occurrenceId === 'string' && occurrenceId.trim().length > 0 && occurrenceId.length <= 120, 'INVALID_OCCURRENCE', '開催回を指定してください。');
       check(!state.activities.some(function (existing) { return existing.occurrenceId === occurrenceId && existing.status !== 'cancelled'; }),
@@ -424,7 +423,7 @@
     check(integer(state.sequence), 'INVALID_STATE', '履歴番号が正しくありません。');
     var totals = {}, issued = 0, burned = 0, reserved = 0, pool = 0, poolHeld = 0, returned = 0, refunded = 0, retirementTarget = 0, retirementSkipped = 0;
     Object.keys(DEFAULT_CONFIG).forEach(function (key) { check(integer(state.config[key]), 'INVALID_STATE', '設定値が正しくありません。'); });
-    check(state.config.poolBurnPercent <= 100 && state.config.groupMax >= 1 && state.config.groupMax <= 5 && state.config.reviewDelayDays > 0
+    check(state.config.poolBurnPercent <= 100 && state.config.reviewDelayDays > 0
       && state.config.minVerifiedActivities > 0 && state.config.minTrustedCounterparties > 0,
       'INVALID_STATE', '実証条件の設定が正しくありません。');
     check(state.economy.cap === state.config.issueBudget, 'INVALID_STATE', '発行上限の記録が一致しません。');
@@ -441,15 +440,14 @@
     var activityIds = [];
     state.activities.forEach(function (a) {
       check(a && typeof a.id === 'string' && !activityIds.includes(a.id) && ['draft', 'reserved', 'ready', 'completed', 'hold', 'cancelled'].includes(a.status)
-        && ['talk', 'club', 'cleanup'].includes(a.scenario) && Array.isArray(a.rewards) && Array.isArray(a.providerIds)
+        && isScenario(a.scenario) && Array.isArray(a.rewards) && Array.isArray(a.providerIds)
         && Array.isArray(a.receiverIds) && Array.isArray(a.requiredConfirmers) && Array.isArray(a.requiredReviewPairs)
         && a.confirmations && integer(a.reservedPoints) && integer(a.rewardTotal), 'INVALID_STATE', '活動の記録が正しくありません。');
       activityIds.push(a.id);
       check(unique(a.providerIds.concat(a.receiverIds)).length === a.providerIds.length + a.receiverIds.length,
         'INVALID_STATE', '参加者が重複しています。');
       check(a.providerIds.concat(a.receiverIds).every(function (id) { return actor(state, id).type !== 'operator'; }), 'INVALID_STATE', '運営は活動の参加者になりません。');
-      check(a.providerIds.length >= 1 && a.receiverIds.length === 1
-        && a.providerIds.length <= (a.scenario === 'cleanup' ? state.config.groupMax : 1),
+      check(a.providerIds.length === 1 && a.receiverIds.length === 1,
         'INVALID_STATE', '参加者数が活動の条件に合っていません。');
       check(JSON.stringify(a.requiredConfirmers) === JSON.stringify(a.providerIds.concat(a.receiverIds))
         && JSON.stringify(a.requiredReviewPairs) === JSON.stringify(a.providerIds.map(function (id) { return { providerId: id, receiverId: a.receiverIds[0] }; })),
@@ -603,7 +601,8 @@
     });
     return true;
   }
-  return { VERSION: VERSION, DEFAULT_CONFIG: copy(DEFAULT_CONFIG), createState: createState, seed: createState,
+  return { VERSION: VERSION, DEFAULT_CONFIG: copy(DEFAULT_CONFIG), SCENARIOS: copy(SCENARIOS), CHILD_SCENARIOS: CHILD_SCENARIOS.slice(),
+    createState: createState, seed: createState,
     reduce: reduce, reducer: reduce, assertState: assertState, getEconomy: getEconomy,
     getOpportunities: getOpportunities, getTrustSummary: getTrustSummary, getRecords: getRecords,
     getReviewTasks: getReviewTasks, getReviews: getReviews };

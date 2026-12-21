@@ -43,7 +43,7 @@ const ctx=vm.createContext({
   demoMessageFromPost:id=>called.push(['demo-message',id]),
   ecoApply:id=>called.push(['eco-apply',id]),ecoOn:()=>true,ecoActivityForPost:()=>null,
   // ゲストのデモの表示だけの部品（この試験では使わない）
-  ecoPostTags:()=>'',ecoPostBlock:()=>'',
+  ecoPostTags:()=>'',ecoPostBlock:()=>'',ECO_SCEN:{talk:{label:'話し相手'}},
   saveEditPost:id=>called.push(['save-edit',id]),
   doDeletePost:id=>called.push(['delete',id]),
   getStoredUser:()=>({uid:'mine'}),
@@ -55,11 +55,9 @@ const ctx=vm.createContext({
   prefOptions:()=>'<option value=""></option>',editType:'can',__attacked:0
 });
 ctx.globalThis=ctx;
-const names=['normType','typeInfo','typeBadge','typeColor','postAuthor','escapeHtml','catTokens','isMyPost','myCardList','renderMyCards','renderNeedList','renderYuiLists','renderPostCard','renderLivePosts','openPostDetail','openMyPosts','renderMyPosts','editPost','confirmDeletePost','otherOf','openGateSheet','skipThanksForDeal','thankForDeal','renderConvList','openConvById','ecoPostActions','demoCategoryPicker'];
-// ゲストのデモの3つのカテゴリ（catTokens が使う）
-const demoCats=source.match(/var DEMO_CATEGORIES=\[[\s\S]*?\];/);
-assert.ok(demoCats,'demo categories exist');
-vm.runInContext(demoCats[0],ctx);
+const names=['normType','typeInfo','typeBadge','typeColor','postAuthor','escapeHtml','catTokens','isMyPost','myCardList','renderMyCards','renderNeedList','renderYuiLists','renderPostCard','renderLivePosts','openPostDetail','openMyPosts','renderMyPosts','editPost','confirmDeletePost','otherOf','openGateSheet','skipThanksForDeal','thankForDeal','renderConvList','openConvById','ecoTarget','ecoPostActions'];
+// ゲストのデモでも、投稿のカテゴリは実アカウントと同じ（3つの限定カテゴリはもう無い）
+assert.ok(!/DEMO_CATEGORIES|demoCategoryPicker/.test(source),'demo uses the same categories as accounts');
 names.forEach(name=>vm.runInContext(appFunction(name),ctx));
 const binder=source.match(/YouiPostSafety\.bind\(document,\{[\s\S]*?\n\}\);/);
 assert.ok(binder,'app installs the delegated click handlers');
@@ -100,9 +98,9 @@ assert.equal(actions.length,2);
 actions.forEach(click);
 assert.deepEqual(called,[['demo-profile',badId],['demo-message',badId]]);
 assert.equal(ctx.__attacked,0,'the ID never executes');
-// デモの最初の活動（scenario つき）の「応募する」も、IDをデータとして渡す
+// デモの＆ポイントの活動（scenario と相手 eco つき）の「応募する」も、IDをデータとして渡す
 ctx.window.__posts=ctx.window.__posts||{};
-ctx.window.__posts[badId]={...bad,type:'need',scenario:'talk'};
+ctx.window.__posts[badId]={...bad,type:'need',scenario:'talk',eco:'tomoko'};
 ctx.openPostDetail(badId);
 const ecoActions=actionElements(ctx.sheet.html);
 assert.deepEqual(ecoActions.map(e=>e.getAttribute('data-post-action')),['eco-apply','demo-profile','demo-message']);
